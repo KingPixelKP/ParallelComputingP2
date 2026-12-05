@@ -57,3 +57,13 @@ TEST(SoftmaxForward, V2) {
     auto version = 2;
     softmax_forward_test(version);
 }
+
+TEST(SoftmaxForward, V3) {
+    auto version = 3;
+    softmax_forward_test(version);
+}
+
+TEST(SoftmaxForward, V4) {
+    auto version = 4;
+    softmax_forward_test(version);
+}

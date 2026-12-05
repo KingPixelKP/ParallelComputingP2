@@ -7,6 +7,7 @@
 #include <iostream>
 
 #define THREADS 32
+static constexpr auto WARP_SIZE = 32;
 
 __global__ void softmax_forward_kernel_v1(float *out, const float *inp,
                                           int rows, int C) {
@@ -101,6 +102,95 @@ __global__ void softmax_forward_kernel_v2(float *out, const float *inp,
   }
 }
 
+static __device__ __forceinline__ float warp_max(float v) {
+  for (int x = 16; x > 0; x /= 2)
+    v = fmaxf(v, __shfl_xor_sync(0xffffffff, v, x));
+  return v; // every lane returns the max over all 32 lanes
+}
+
+static __device__ __forceinline__ float warp_sum(float v) {
+  for (int x = 16; x > 0; x /= 2)
+    v += __shfl_xor_sync(0xffffffff, v, x);
+  return v; // every lane returns the sum over all 32 lanes
+}
+
+// Warps
+__global__ void softmax_forward_kernel_v3(float *out, const float *inp,
+                                          int rows, int C) {
+  int row = blockIdx.x;
+  int tid = threadIdx.x;
+
+  const float *x = inp + static_cast<size_t>(row) * C;
+  float *y = out + static_cast<size_t>(row) * C;
+
+  float maxv = -INFINITY;
+  for (int i = tid; i < C; i += WARP_SIZE)
+    maxv = fmaxf(maxv, x[i]);
+
+  maxv = warp_max(maxv);
+
+  float sum = 0.0f;
+
+  for (int i = tid; i < C; i += WARP_SIZE) {
+    float e = std::exp(x[i] - maxv);
+    sum += e;
+    y[i] = e;
+  }
+
+  sum = warp_sum(sum);
+
+  for (int i = tid; i < C; i += WARP_SIZE) {
+    y[i] /= sum;
+  }
+}
+
+// Warps + float4
+__global__ void softmax_forward_kernel_v4(float *out, const float *inp,
+                                          int rows, int C) {
+  int row = blockIdx.x;
+  int tid = threadIdx.x;
+
+  const float4 *x =
+      reinterpret_cast<const float4 *>(inp + static_cast<size_t>(row) * C);
+  float4 *y = reinterpret_cast<float4 *>(out + static_cast<size_t>(row) * C);
+
+  float maxv = -INFINITY;
+
+  for (int i = tid; i < C / 4; i += WARP_SIZE) {
+    float4 v = x[i];
+    maxv = fmaxf(maxv, v.x);
+    maxv = fmaxf(maxv, v.y);
+    maxv = fmaxf(maxv, v.z);
+    maxv = fmaxf(maxv, v.w);
+  }
+
+  maxv = warp_max(maxv);
+
+  float sum = 0.0f;
+
+  for (int i = tid; i < C / 4; i += WARP_SIZE) {
+    float4 v = x[i];
+    float4 e;
+    e.x = std::exp(v.x - maxv);
+    e.y = std::exp(v.y - maxv);
+    e.z = std::exp(v.z - maxv);
+    e.w = std::exp(v.w - maxv);
+    sum += e.x + e.y + e.z + e.w;
+    y[i] = e;
+  }
+
+  sum = warp_sum(sum);
+
+  for (int i = tid; i < C / 4; i += WARP_SIZE) {
+    float4 e = y[i];
+    e.x /= sum;
+    e.y /= sum;
+    e.z /= sum;
+    e.w /= sum;
+    y[i] = e;
+  }
+}
+
 void softmax_forward(int version, float *d_out, const float *d_inp, int rows,
                      int C) {
   switch (version) {
@@ -116,7 +206,18 @@ void softmax_forward(int version, float *d_out, const float *d_inp, int rows,
     softmax_forward_kernel_v2<<<grid, block>>>(d_out, d_inp, rows, C);
     break;
   }
-
+  case 3: {
+    int block = THREADS;
+    int grid = rows;
+    softmax_forward_kernel_v3<<<grid, block>>>(d_out, d_inp, rows, C);
+    break;
+  }
+  case 4: {
+    int block = THREADS;
+    int grid = rows;
+    softmax_forward_kernel_v4<<<grid, block>>>(d_out, d_inp, rows, C);
+    break;
+  }
   default:
     std::cerr << "Unknown version number " << version << std::endl;
     std::exit(1);
