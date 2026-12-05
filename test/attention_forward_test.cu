@@ -58,3 +58,8 @@ TEST(AttentionForward, V1) {
     auto version = 1;
     attention_forward_test(version);
 }
+
+TEST(AttentionForward, V2) {
+    auto version = 2;
+    attention_forward_test(version);
+}
