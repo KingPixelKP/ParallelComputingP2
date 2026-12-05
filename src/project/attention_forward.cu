@@ -8,6 +8,7 @@
 // This is the centerpiece kernel of the project
 
 #include "project.h"
+#include <cstddef>
 #include <iostream>
 
 #define MAX_T                                                                  \
@@ -72,25 +73,38 @@ void attention_forward(int version, float *d_out, const float *d_q,
               << ", bump MAX_T in attention_forward.cu" << std::endl;
     std::exit(1);
   }
-  int total = B * NH * T;
-  int block = 128; // TODO: test with other values
+  int total = B * NH * T; // FIXME: Consider casting and using size_t
+  int block = 128;        // TODO: test with other values
   int grid = (total + block - 1) / block;
 
-  float *d_scores_buffer;
-  CUDA_CHECK(cudaMalloc(&d_scores_buffer, B * NH * T * T * sizeof(float)));
+  size_t now_len = (size_t)B * NH * T * T; // The cast here is to stop overflows
 
   switch (version) {
-  case 1:
+  case 1: { // NOTE: On 1 d_scores_buffer is never freed on the "last" call why?
+            // because its better than doing a ton of frees and leaking one
+            // buffer isn't as bad as being obligated to do sync work by the
+            // free. Though it is reused if no new one is needed.
+
+    // WARNING: Careful in phase 2 this buffer will collide in two different
+    // function calls
+    static float *d_scores_buffer = nullptr;
+    static size_t scores_len = 0;
+
+    if (scores_len <
+        now_len) { // A call was done and the prev buffer is too small to hold
+                   // (either first call or bigger calls)
+      CUDA_CHECK(cudaFree(d_scores_buffer)); //Freeing a nullptr is a noop and freeing a pointer is ever only done once
+      scores_len = now_len;
+      CUDA_CHECK(cudaMalloc(&d_scores_buffer, now_len * sizeof(float)));
+    }
     attention_forward_kernel_v1<<<grid, block>>>(d_out, d_q, d_k, d_v, B, T, NH,
                                                  HS, d_scores_buffer);
-    break;
+  } break;
 
   default:
     std::cerr << "Unknown version number " << version << std::endl;
     std::exit(1);
   }
-
-  CUDA_CHECK(cudaFree(d_scores_buffer));
 
   CUDA_CHECK(cudaGetLastError());
 }
