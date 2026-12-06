@@ -76,7 +76,7 @@ static __device__ __forceinline__ float warp_sum(float v) {
 
 __global__ void attention_forward_kernel_v2(float *out, const float *q,
                                             const float *k, const float *v,
-                                            int B, int T, int NH, int HS) {
+                                            int B, int T, int NH, int HS, int in_stride) {
   int C = NH * HS;
 
   // which (sentence, head) 
@@ -92,28 +92,28 @@ __global__ void attention_forward_kernel_v2(float *out, const float *q,
     return; // fine in v2: no __syncthreads (must go in v3!)
 
   // row 0 of this (b,h) in each tensor; word t2's slice is at + t2*C ----
-  const float *qh = q + (size_t)b * T * C + h * HS;
-  const float *kh = k + (size_t)b * T * C + h * HS;
-  const float *vh = v + (size_t)b * T * C + h * HS;
+  const float *qh = q + (size_t)b * T * in_stride + h * HS;
+  const float *kh = k + (size_t)b * T * in_stride + h * HS;
+  const float *vh = v + (size_t)b * T * in_stride + h * HS;
   float *oh = out + (size_t)b * T * C + h * HS;
 
   // this lane's 2 dims of the query (32 lanes × 2 = 64 = HS)
-  float q0 = qh[(size_t)t * C + lane];
-  float q1 = qh[(size_t)t * C + lane + 32];
+  float q0 = qh[(size_t)t * in_stride + lane];
+  float q1 = qh[(size_t)t * in_stride + lane + 32];
 
   float scale = 1.0f / sqrtf((float)HS);
   float m = -INFINITY, l = 0.0f, acc0 = 0.0f, acc1 = 0.0f;
 
   for (int t2 = 0; t2 <= t; t2++) { // causal: words 0..t
-    float partial = q0 * kh[(size_t)t2 * C + lane] + q1 * kh[(size_t)t2 * C + lane + 32];
+    float partial = q0 * kh[(size_t)t2 * in_stride + lane] + q1 * kh[(size_t)t2 * in_stride + lane + 32];
     float s = warp_sum(partial) * scale;
 
     float m_new = fmaxf(m, s);
     float corr = expf(m - m_new);
     float exp_s = expf(s - m_new);
     l = l * corr + exp_s;
-    acc0 = acc0 * corr + exp_s * vh[(size_t)t2 * C + lane];
-    acc1 = acc1 * corr + exp_s * vh[(size_t)t2 * C + lane + 32];
+    acc0 = acc0 * corr + exp_s * vh[(size_t)t2 * in_stride + lane];
+    acc1 = acc1 * corr + exp_s * vh[(size_t)t2 * in_stride + lane + 32];
     m = m_new;
   }
 
@@ -166,7 +166,37 @@ void attention_forward(int version, float *d_out, const float *d_q,
     }
     dim3 grid(T / QB, B * NH);
     attention_forward_kernel_v2<<<grid, QB * 32>>>(d_out, d_q, d_k, d_v, B, T,
-                                                   NH, HS);
+                                                   NH, HS, NH * HS);
+    break;
+  }
+  default:
+    std::cerr << "Unknown version number " << version << std::endl;
+    std::exit(1);
+  }
+
+  CUDA_CHECK(cudaGetLastError());
+}
+
+
+
+void attention_forward_qkv(int version, float *d_out, const float *d_qkv, int B, int T, int NH,
+                          int HS) {
+  if (T > MAX_T) {
+    std::cerr << "attention_forward_qkv: T=" << T << " exceeds MAX_T=" << MAX_T
+              << ", bump MAX_T in attention_forward.cu" << std::endl;
+    std::exit(1);
+  }
+
+  switch (version) {
+  case 2: {
+    if (HS != 64 || T % QB != 0) {
+      std::cerr << "v2 needs HS == 64 and T % QB == 0" << std::endl;
+      std::exit(1);
+    }
+    int C = NH * HS;
+    dim3 grid(T / QB, B * NH);
+    attention_forward_kernel_v2<<<grid, QB * 32>>>(
+        d_out, d_qkv, d_qkv + C, d_qkv + 2 * C, B, T, NH, HS, 3 * C);
     break;
   }
   default:

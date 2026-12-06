@@ -33,7 +33,7 @@ static constexpr float EPS = 1e-5f;
 
 // Number of timed GPU forward passes (after one untimed warm-up pass,
 // which absorbs one-off costs such as cuBLAS initialization).
-static constexpr int GPU_REPS = 10;
+static constexpr int GPU_REPS = 100;
 
 // Input and weights, shared by the GPU and CPU pipelines.
 struct Params {

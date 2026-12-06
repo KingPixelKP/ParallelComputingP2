@@ -55,4 +55,6 @@ void softmax_forward(int version, float* d_out, const float* d_inp, int rows, in
 void attention_forward(int version, float* d_out, const float* d_q, const float* d_k,
                         const float* d_v, int B, int T, int NH, int HS);
 
+void attention_forward_qkv(int version, float* d_out, const float* d_qkv, int B, int T, int NH, int HS);
+
 #endif //COMPAR2627_TRANSFORMER_CUDA_H
